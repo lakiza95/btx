@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Переписка</title>
+  <!-- Классический BX24 JS SDK: сам авторизуется внутри iframe портала, бэкенд не нужен -->
+  <script src="https://api.bitrix24.com/api/v1/"></script>
+  <style>
+    :root {
+      --bg: #ffffff;
+      --fg: #1a1a1a;
+      --muted: #7a828a;
+      --border: #e6e8eb;
+      --in-bg: #f4f6f8;
+      --out-bg: #e8f3ff;
+      --accent: #2066b0;
+      --danger: #c0392b;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; background: var(--bg); color: var(--fg);
+      font: 14px/1.45 -apple-system, "Segoe UI", Roboto, Arial, sans-serif; }
+    .wrap { padding: 12px 14px 40px; max-width: 900px; margin: 0 auto; }
+    .toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+      padding: 6px 0 12px; border-bottom: 1px solid var(--border); margin-bottom: 12px; }
+    .toolbar h1 { font-size: 15px; margin: 0; font-weight: 600; }
+    .count { color: var(--muted); font-size: 13px; }
+    .toolbar .spacer { flex: 1; }
+    .search { padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px;
+      font-size: 13px; min-width: 200px; }
+    .btn { border: 1px solid var(--border); background: #fff; color: var(--fg);
+      padding: 6px 12px; border-radius: 8px; cursor: pointer; font-size: 13px; }
+    .btn:hover { background: #f4f6f8; }
+
+    .item { border: 1px solid var(--border); border-radius: 10px; margin-bottom: 10px;
+      overflow: hidden; }
+    .head { display: flex; align-items: center; gap: 10px; padding: 10px 12px; cursor: pointer; }
+    .head:hover { background: #fafbfc; }
+    .dir { flex: none; width: 30px; height: 30px; border-radius: 50%; display: grid;
+      place-items: center; font-size: 15px; }
+    .dir.in { background: var(--in-bg); }
+    .dir.out { background: var(--out-bg); }
+    .meta { min-width: 0; flex: 1; }
+    .subject { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .subject.empty { color: var(--muted); font-weight: 500; font-style: italic; }
+    .addr { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden;
+      text-overflow: ellipsis; margin-top: 2px; }
+    .date { flex: none; color: var(--muted); font-size: 12px; text-align: right; white-space: nowrap; }
+    .body { display: none; padding: 0 14px 14px; border-top: 1px solid var(--border); }
+    .item.open .body { display: block; }
+    .body-inner { padding-top: 12px; }
+    .body-inner img { max-width: 100%; height: auto; }
+    .fields { color: var(--muted); font-size: 12px; margin-bottom: 8px; }
+    .fields b { color: var(--fg); font-weight: 600; }
+
+    .state { text-align: center; color: var(--muted); padding: 48px 12px; }
+    .state.err { color: var(--danger); white-space: pre-wrap; text-align: left;
+      background: #fdf0ef; border: 1px solid #f3c6c1; border-radius: 10px; padding: 16px; }
+    .spinner { display: inline-block; width: 22px; height: 22px; border: 3px solid var(--border);
+      border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    @media (prefers-color-scheme: dark) {
+      :root { --bg:#1c1f22; --fg:#e8eaed; --muted:#9aa0a6; --border:#33383d;
+        --in-bg:#282c30; --out-bg:#23394d; --accent:#5ea0e0; }
+      .btn, .search { background:#24282c; }
+      .head:hover, .btn:hover { background:#282c30; }
+      .state.err { background:#3a2422; border-color:#5c3833; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="toolbar">
+      <h1>Переписка</h1>
+      <span class="count" id="count"></span>
+      <span class="spacer"></span>
+      <input class="search" id="search" type="search" placeholder="Поиск по теме, адресу, тексту…" hidden>
+      <button class="btn" id="reload" hidden>Обновить</button>
+    </div>
+    <div id="list"></div>
+    <div class="state" id="state"><span class="spinner"></span></div>
+  </div>
+
+  <script>
+    "use strict";
+
+    // Контакт = карточка клиента. Соответствие плейсмент -> OWNER_TYPE_ID.
+    var OWNER_TYPE = {
+      CRM_LEAD_DETAIL_TAB: 1,
+      CRM_DEAL_DETAIL_TAB: 2,
+      CRM_CONTACT_DETAIL_TAB: 3,
+      CRM_COMPANY_DETAIL_TAB: 4
+    };
+    var EMAIL_TYPE_ID = 4; // активности-письма
+    var PAGE_CAP = 20;     // максимум страниц (20 * 50 = 1000 писем) — защита от лимитов API
+
+    var $list = document.getElementById("list");
+    var $state = document.getElementById("state");
+    var $count = document.getElementById("count");
+    var $search = document.getElementById("search");
+    var $reload = document.getElementById("reload");
+
+    var allItems = [];
+
+    function showState(html, isErr) {
+      $state.className = "state" + (isErr ? " err" : "");
+      $state.innerHTML = html;
+      $state.style.display = "block";
+    }
+    function hideState() { $state.style.display = "none"; }
+
+    function esc(s) {
+      return String(s == null ? "" : s)
+        .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function fmtDate(iso) {
+      if (!iso) return "";
+      var d = new Date(iso);
+      if (isNaN(d)) return esc(iso);
+      var now = new Date();
+      var opts = (d.getFullYear() === now.getFullYear())
+        ? { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }
+        : { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" };
+      try { return d.toLocaleString("ru-RU", opts); } catch (e) { return d.toISOString(); }
+    }
+
+    // Из COMMUNICATIONS достаём email-адреса
+    function emails(item) {
+      var comm = item.COMMUNICATIONS || [];
+      var out = [];
+      for (var i = 0; i < comm.length; i++) {
+        if (comm[i] && comm[i].VALUE) out.push(comm[i].VALUE);
+      }
+      return out.join(", ");
+    }
+
+    function bodyHtml(item) {
+      var text = item.DESCRIPTION || "";
+      // DESCRIPTION_TYPE: 1 = текст, 3 = html
+      if (String(item.DESCRIPTION_TYPE) === "3") return text;
+      return esc(text).replace(/\n/g, "<br>");
+    }
+
+    function render(items) {
+      $list.innerHTML = "";
+      if (!items.length) {
+        showState("Писем не найдено.", false);
+        return;
+      }
+      hideState();
+      var frag = document.createDocumentFragment();
+      items.forEach(function (item) {
+        var isOut = String(item.DIRECTION) === "2";
+        var subject = (item.SUBJECT || "").trim();
+        var el = document.createElement("div");
+        el.className = "item";
+        el.innerHTML =
+          '<div class="head">' +
+            '<div class="dir ' + (isOut ? "out" : "in") + '" title="' +
+              (isOut ? "Исходящее" : "Входящее") + '">' + (isOut ? "↗" : "↘") + '</div>' +
+            '<div class="meta">' +
+              '<div class="subject ' + (subject ? "" : "empty") + '">' +
+                (subject ? esc(subject) : "(без темы)") + '</div>' +
+              '<div class="addr">' + (isOut ? "Кому: " : "От: ") + esc(emails(item) || "—") + '</div>' +
+            '</div>' +
+            '<div class="date">' + fmtDate(item.CREATED) + '</div>' +
+          '</div>' +
+          '<div class="body"><div class="body-inner">' +
+            '<div class="fields"><b>' + (isOut ? "Исходящее" : "Входящее") + '</b> · ' +
+              esc(emails(item) || "—") + ' · ' + fmtDate(item.CREATED) + '</div>' +
+            bodyHtml(item) +
+          '</div></div>';
+        el.querySelector(".head").addEventListener("click", function () {
+          el.classList.toggle("open");
+        });
+        frag.appendChild(el);
+      });
+      $list.appendChild(frag);
+      $count.textContent = items.length + " шт.";
+    }
+
+    function applySearch() {
+      var q = ($search.value || "").trim().toLowerCase();
+      if (!q) { render(allItems); return; }
+      render(allItems.filter(function (it) {
+        return (
+          (it.SUBJECT || "").toLowerCase().indexOf(q) >= 0 ||
+          (it.DESCRIPTION || "").toLowerCase().indexOf(q) >= 0 ||
+          emails(it).toLowerCase().indexOf(q) >= 0
+        );
+      }));
+    }
+
+    // Постраничная загрузка активностей-писем через crm.activity.list.
+    // Классический SDK сам хранит контекст запроса: result.more()/result.next()
+    // подгружают следующую страницу в тот же колбэк.
+    function loadEmails(ownerTypeId, ownerId, done, fail) {
+      var acc = [];
+      var pages = 0;
+      BX24.callMethod("crm.activity.list", {
+        order: { CREATED: "DESC" },
+        filter: { OWNER_TYPE_ID: ownerTypeId, OWNER_ID: ownerId, TYPE_ID: EMAIL_TYPE_ID },
+        select: ["ID", "SUBJECT", "DESCRIPTION", "DESCRIPTION_TYPE", "CREATED",
+                 "DIRECTION", "COMPLETED", "AUTHOR_ID", "COMMUNICATIONS"]
+      }, function (res) {
+        if (res.error()) { fail(res.error()); return; }
+        acc = acc.concat(res.data() || []);
+        pages++;
+        if (res.more() && pages < PAGE_CAP) {
+          res.next();          // повторно вызовет этот же колбэк со следующей страницей
+        } else {
+          done(acc);
+        }
+      });
+    }
+
+    function boot() {
+      var info = BX24.placement.info() || {};
+      var placement = info.placement || "";
+      var options = info.options || {};
+      var ownerTypeId = OWNER_TYPE[placement] || 3; // по умолчанию — контакт
+      var ownerId = parseInt(options.ID, 10);
+
+      if (!ownerId) {
+        showState("Не удалось определить карточку.\n\nplacement: " + esc(placement) +
+          "\noptions: " + esc(JSON.stringify(options)), true);
+        return;
+      }
+
+      showState('<span class="spinner"></span>', false);
+      loadEmails(ownerTypeId, ownerId, function (items) {
+        allItems = items;
+        $search.hidden = false;
+        $reload.hidden = false;
+        render(allItems);
+        BX24.fitWindow(); // подгоняем высоту iframe под контент
+      }, function (err) {
+        var msg = (err && (err.ex ? err.ex.error_description : err.error_description)) ||
+          (err && err.toString ? err.toString() : "Ошибка запроса");
+        showState("Ошибка при загрузке писем:\n" + esc(msg), true);
+      });
+    }
+
+    $search.addEventListener("input", applySearch);
+    $reload.addEventListener("click", boot);
+
+    if (typeof BX24 === "undefined") {
+      showState("BX24 SDK не загрузился. Страница должна открываться внутри Битрикс24.", true);
+    } else {
+      BX24.init(boot);
+    }
+  </script>
+</body>
+</html>
