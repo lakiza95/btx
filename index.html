@@ -217,39 +217,80 @@
       });
     }
 
-    // Показывается, когда апп открыт вне карточки: что реально зарегистрировано
-    function diagnostics(placement, options) {
-      BX24.callMethod("placement.get", {}, function (res) {
-        var lines = [];
-        lines.push("Приложение открыто вне карточки — это режим диагностики.");
-        lines.push("(в карточке контакта здесь будут письма)");
-        lines.push("");
-        lines.push("placement: " + (placement || "—"));
-        lines.push("options: " + JSON.stringify(options));
-        lines.push("");
-        if (res.error()) {
-          lines.push("placement.get → ОШИБКА: " +
-            JSON.stringify(res.error().ex || res.error()));
-          lines.push("Вероятно, у приложения нет scope «placement» или ты не админ.");
-          showState(esc(lines.join("\n")), true);
-          return;
-        }
-        var data = res.data() || [];
-        lines.push("Зарегистрировано вкладок: " + data.length);
-        data.forEach(function (p) { lines.push("  • " + p.placement + " → " + p.handler); });
-        lines.push("");
-        var ours = data.filter(function (p) { return p.placement === "CRM_CONTACT_DETAIL_TAB"; });
-        if (ours.length) {
-          lines.push("✔ CRM_CONTACT_DETAIL_TAB на месте.");
-          lines.push("Открой карточку КОНТАКТА → верхний ряд вкладок (Общее / История / …),");
-          lines.push("при необходимости — под кнопкой «Ещё» в этом ряду.");
-        } else {
-          lines.push("✗ CRM_CONTACT_DETAIL_TAB НЕ зарегистрирован.");
-          lines.push("Запусти установщик (install.html) под администратором.");
-        }
-        showState(esc(lines.join("\n")), ours.length ? false : true);
-        if (BX24.fitWindow) BX24.fitWindow();
+    // Регистрация/перепривязка вкладки. HANDLER = этот же index.html.
+    function registerTab(done) {
+      var handler = location.origin + location.pathname; // URL этой страницы
+      BX24.callMethod("placement.unbind", { PLACEMENT: "CRM_CONTACT_DETAIL_TAB" }, function () {
+        BX24.callMethod("placement.bind", {
+          PLACEMENT: "CRM_CONTACT_DETAIL_TAB",
+          HANDLER: handler,
+          TITLE: "Переписка",
+          LANG_ALL: { ru: { TITLE: "Переписка" }, en: { TITLE: "Correspondence" } }
+        }, function (res) { done(res, handler); });
       });
+    }
+
+    // Панель управления/диагностики (апп открыт вне карточки)
+    function diagnostics(placement, options) {
+      hideState();
+      $list.innerHTML =
+        '<div style="border:1px solid var(--border);border-radius:10px;padding:16px;">' +
+          '<div style="font-weight:600;margin-bottom:6px;">Панель установки вкладки</div>' +
+          '<div style="color:var(--muted);font-size:13px;margin-bottom:12px;">' +
+            'Приложение открыто вне карточки. В карточке контакта здесь будут письма.</div>' +
+          '<button class="btn" id="doReg" style="border-color:var(--accent);' +
+            'background:var(--accent);color:#fff;">Зарегистрировать / переустановить вкладку</button>' +
+          '<div class="log" id="dlog" style="margin-top:14px;white-space:pre-wrap;' +
+            'font:13px/1.5 ui-monospace,Consolas,monospace;color:var(--fg);"></div>' +
+        '</div>';
+
+      var $dlog = document.getElementById("dlog");
+      function put(msg, color) {
+        var d = document.createElement("div");
+        if (color) d.style.color = color;
+        d.textContent = msg;
+        $dlog.appendChild(d);
+        if (BX24.fitWindow) BX24.fitWindow();
+      }
+
+      function refresh() {
+        $dlog.innerHTML = "";
+        put("placement: " + (placement || "—"));
+        BX24.callMethod("placement.get", {}, function (res) {
+          if (res.error()) {
+            put("placement.get → ОШИБКА: " + JSON.stringify(res.error().ex || res.error()), "#c0392b");
+            put("Скорее всего нет scope «placement» или ты не администратор портала.", "#c0392b");
+            return;
+          }
+          var data = res.data() || [];
+          put("Зарегистрировано вкладок: " + data.length);
+          data.forEach(function (p) { put("  • " + p.placement + " → " + p.handler); });
+          var ours = data.filter(function (p) { return p.placement === "CRM_CONTACT_DETAIL_TAB"; });
+          if (ours.length) {
+            put("✔ CRM_CONTACT_DETAIL_TAB на месте.", "#1e7e34");
+            put("Открой карточку КОНТАКТА → верхний ряд вкладок; если их много — под «Ещё».", "#1e7e34");
+          } else {
+            put("✗ CRM_CONTACT_DETAIL_TAB не зарегистрирован — нажми кнопку выше.", "#c0392b");
+          }
+        });
+      }
+
+      document.getElementById("doReg").addEventListener("click", function () {
+        $dlog.innerHTML = "";
+        put("Регистрирую вкладку…");
+        registerTab(function (res, handler) {
+          if (res.error()) {
+            put("placement.bind → ОШИБКА: " + JSON.stringify(res.error().ex || res.error()), "#c0392b");
+            put("Причины: не админ / нет scope «placement» / тариф без REST.", "#c0392b");
+          } else {
+            put("✔ Готово. HANDLER = " + handler, "#1e7e34");
+            put("Теперь открой карточку контакта и найди вкладку «Переписка».", "#1e7e34");
+          }
+          setTimeout(refresh, 400);
+        });
+      });
+
+      refresh();
     }
 
     function boot() {
