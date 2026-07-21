@@ -23,6 +23,7 @@
     <p>Регистрируется плейсмент <code>CRM_CONTACT_DETAIL_TAB</code>.
        Обработчик указывает на <code>index.html</code> рядом с этой страницей.</p>
     <button id="run">Установить / переустановить вкладку</button>
+    <button id="check" style="background:#fff;color:#2066b0;">Проверить, что зарегистрировано</button>
     <div class="log" id="log">Ожидание…</div>
   </div>
 
@@ -69,7 +70,42 @@
       });
     }
 
+    // Диагностика: что реально привязано у приложения
+    function check() {
+      $log.innerHTML = "";
+      line("Запрашиваю placement.get …");
+      BX24.callMethod("placement.get", {}, function (res) {
+        if (res.error()) {
+          line("Ошибка placement.get: " +
+            JSON.stringify(res.error().ex || res.error()), "err");
+          return;
+        }
+        var data = res.data() || [];
+        if (!data.length) {
+          line("Ни одной вкладки не зарегистрировано.", "err");
+          line("Значит placement.bind не отработал. Проверь: 1) ты админ портала; " +
+               "2) в приложении включён scope «placement»; 3) нажми «Установить» выше.");
+          return;
+        }
+        line("Зарегистрировано вкладок: " + data.length, "ok");
+        data.forEach(function (p) {
+          line("• " + p.placement + "  →  " + p.handler);
+        });
+        var hasOurs = data.some(function (p) { return p.placement === PLACEMENT; });
+        if (hasOurs) {
+          line("");
+          line("Вкладка «" + PLACEMENT + "» на месте ✔", "ok");
+          line("Ищи её в ВЕРХНЕМ ряду вкладок карточки КОНТАКТА (Общее / История / …), " +
+               "при необходимости — под кнопкой «Ещё» в этом ряду.");
+        } else {
+          line("");
+          line("Нашей вкладки " + PLACEMENT + " среди них нет.", "err");
+        }
+      });
+    }
+
     document.getElementById("run").addEventListener("click", install);
+    document.getElementById("check").addEventListener("click", check);
 
     // В контексте мастера установки запускаем сразу
     BX24.init(function () {
